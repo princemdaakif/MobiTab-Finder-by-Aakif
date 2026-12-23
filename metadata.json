@@ -1,0 +1,8 @@
+{
+  "name": "MobiTab Finder by Aakif",
+  "description": "MobiTab Finder helps mobile shop staff quickly find tempered glass, accessories and parts for mobiles and tablets. It offers fast model search with simple Accessories, Service and History tabs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

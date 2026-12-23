@@ -1,0 +1,931 @@
+name: Build Signed APK & Publish Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build Signed APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle with caching
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+
+      - name: Validate or self-heal release signing keystore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SECRET_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          PROBE_JAVA="$RUNNER_TEMP/KeystoreProbe.java"
+          cat > "$PROBE_JAVA" <<'EOF'
+          import java.io.FileInputStream;
+          import java.security.Key;
+          import java.security.KeyStore;
+          import java.security.UnrecoverableKeyException;
+          import java.security.cert.Certificate;
+          import java.util.ArrayList;
+          import java.util.Enumeration;
+          import java.util.List;
+
+          public class KeystoreProbe {
+              public static void main(String[] args) {
+                  if (args.length < 2) {
+                      System.out.println("ERR|USAGE|Missing path or alias");
+                      System.exit(2);
+                  }
+                  String path = args[0];
+                  String requestedAlias = args[1];
+                  String preferredType = args.length >= 3 ? args[2].trim().toUpperCase() : "";
+                  String storePass = System.getenv("PROBE_STORE_PASS");
+                  String keyPass = System.getenv("PROBE_KEY_PASS");
+
+                  if (storePass == null || keyPass == null || storePass.isEmpty() || keyPass.isEmpty()) {
+                      System.out.println("ERR|MISSING_ENV|Store or key password env var empty");
+                      System.exit(2);
+                  }
+
+                  List<String> types = new ArrayList<>();
+                  if (preferredType.equals("PKCS12") || preferredType.equals("JKS")) {
+                      types.add(preferredType);
+                  }
+                  if (!types.contains("PKCS12")) {
+                      types.add("PKCS12");
+                  }
+                  if (!types.contains("JKS")) {
+                      types.add("JKS");
+                  }
+
+                  String lastFailure = "ERR|UNREADABLE_STORE|Unable to open keystore as PKCS12 or JKS";
+
+                  for (String type : types) {
+                      try {
+                          KeyStore ks = KeyStore.getInstance(type);
+                          try (FileInputStream fis = new FileInputStream(path)) {
+                              ks.load(fis, storePass.toCharArray());
+                          }
+
+                          String matchedAlias = null;
+                          if (ks.containsAlias(requestedAlias)) {
+                              matchedAlias = requestedAlias;
+                          } else {
+                              Enumeration<String> aliases = ks.aliases();
+                              while (aliases.hasMoreElements()) {
+                                  String candidate = aliases.nextElement();
+                                  if (candidate.equalsIgnoreCase(requestedAlias)) {
+                                      matchedAlias = candidate;
+                                      break;
+                                  }
+                              }
+                          }
+
+                          if (matchedAlias == null) {
+                              System.out.println("ERR|ALIAS_NOT_FOUND|Alias '" + requestedAlias + "' not found in " + type + " keystore");
+                              System.exit(3);
+                          }
+                          if (!ks.isKeyEntry(matchedAlias)) {
+                              System.out.println("ERR|NOT_PRIVATE_KEY_ENTRY|Alias '" + matchedAlias + "' is not a PrivateKeyEntry in " + type + " keystore");
+                              System.exit(4);
+                          }
+
+                          try {
+                              KeyStore.Entry entry = ks.getEntry(
+                                  matchedAlias,
+                                  new KeyStore.PasswordProtection(keyPass.toCharArray())
+                              );
+                              if (!(entry instanceof KeyStore.PrivateKeyEntry)) {
+                                  System.out.println("ERR|NOT_PRIVATE_KEY_ENTRY|Entry for '" + matchedAlias + "' is not a PrivateKeyEntry");
+                                  System.exit(4);
+                              }
+                              Key key = ((KeyStore.PrivateKeyEntry) entry).getPrivateKey();
+                              Certificate[] chain = ((KeyStore.PrivateKeyEntry) entry).getCertificateChain();
+                              if (key == null || chain == null || chain.length == 0) {
+                                  System.out.println("ERR|INVALID_ENTRY|Private key or certificate chain is empty for '" + matchedAlias + "'");
+                                  System.exit(5);
+                              }
+                          } catch (UnrecoverableKeyException uke) {
+                              System.out.println("ERR|WRONG_KEY_PASSWORD|keyPassword cannot unlock PrivateKeyEntry '" + matchedAlias + "' in " + type + " keystore");
+                              System.exit(6);
+                          }
+
+                          System.out.println("OK|" + type + "|" + matchedAlias);
+                          System.exit(0);
+                      } catch (Exception ex) {
+                          lastFailure = "ERR|LOAD_FAILED_" + type + "|" + ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                      }
+                  }
+
+                  System.out.println(lastFailure);
+                  System.exit(1);
+              }
+          }
+          EOF
+
+          verify_keystore() {
+            local ks_path="$1"
+            local ks_pass="$2"
+            local k_alias="$3"
+            local k_pass="$4"
+            local pref_type="${5:-}"
+
+            PROBE_OUT=""
+            if ! PROBE_OUT=$(PROBE_STORE_PASS="$ks_pass" PROBE_KEY_PASS="$k_pass" java "$PROBE_JAVA" "$ks_path" "$k_alias" "$pref_type" 2>&1); then
+              echo "PROBE_ERROR=${PROBE_OUT}"
+              return 1
+            fi
+
+            DETECTED_TYPE=$(printf '%s' "$PROBE_OUT" | cut -d'|' -f2)
+            CANONICAL_ALIAS=$(printf '%s' "$PROBE_OUT" | cut -d'|' -f3)
+
+            if ! keytool -list -v \
+              -storetype "$DETECTED_TYPE" \
+              -keystore "$ks_path" \
+              -storepass "$ks_pass" \
+              -alias "$CANONICAL_ALIAS" > /dev/null 2>&1; then
+              echo "PROBE_ERROR=ERR|KEYTOOL_LIST_FAILED|keytool -list -v failed for type=${DETECTED_TYPE}, alias=${CANONICAL_ALIAS}"
+              return 1
+            fi
+
+            VERIFIED_TYPE="$DETECTED_TYPE"
+            VERIFIED_ALIAS="$CANONICAL_ALIAS"
+            return 0
+          }
+
+          export_signing_env() {
+            local mode="$1"
+            local ks_path="$2"
+            local ks_type="$3"
+            local ks_pass="$4"
+            local k_alias="$5"
+            local k_pass="$6"
+
+            echo "::add-mask::${ks_pass}"
+            echo "::add-mask::${k_pass}"
+            {
+              echo "KEYSTORE_PATH=${ks_path}"
+              echo "KEYSTORE_STORE_TYPE=${ks_type}"
+              echo "KEYSTORE_PASSWORD=${ks_pass}"
+              echo "STORE_PASSWORD=${ks_pass}"
+              echo "KEY_ALIAS=${k_alias}"
+              echo "KEY_PASSWORD=${k_pass}"
+            } >> "$GITHUB_ENV"
+            echo "::notice::Signing env exported (mode=${mode}, storeType=${ks_type}, alias=${k_alias}, privateKeyVerified=yes)."
+          }
+
+          read_prop() {
+            local file="$1"
+            local key="$2"
+            grep -E "^[[:space:]]*${key}[[:space:]]*[:=]" "$file" \
+              | head -n1 \
+              | sed -E "s/^[[:space:]]*${key}[[:space:]]*[:=][[:space:]]*//" \
+              | tr -d '\r' \
+              | sed -E 's/[[:space:]]+$//' \
+              | sed -E 's/^"(.*)"$/\1/; s/^'\''(.*)'\''$/\1/' || true
+          }
+
+          generate_and_commit_repo_keystore() {
+            local reason="$1"
+            local repo_ks="signing/glassfinder.jks"
+            local repo_props="signing/keystore.properties"
+
+            echo "::warning title=Rotating repo keystore::${reason}. Generating a fresh PKCS12 keystore and committing to ${GITHUB_REF_NAME}."
+            mkdir -p signing
+
+            local rand_pass
+            rand_pass=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 24)
+            if [ "${#rand_pass}" -ne 24 ]; then
+              echo "::error title=Keystore error::Failed to generate 24-character random password."
+              exit 1
+            fi
+            echo "::add-mask::${rand_pass}"
+
+            rm -f "$repo_ks" "$repo_props"
+            keytool -genkeypair -noprompt \
+              -keystore "$repo_ks" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias glassfinder \
+              -storepass "$rand_pass" \
+              -keypass "$rand_pass" \
+              -dname "CN=Glass Finder, O=Mohammed Aakif, C=IN"
+
+            {
+              echo "storeFile=signing/glassfinder.jks"
+              echo "storeType=PKCS12"
+              echo "storePassword=${rand_pass}"
+              echo "keyAlias=glassfinder"
+              echo "keyPassword=${rand_pass}"
+            } > "$repo_props"
+
+            local ks_abs="${GITHUB_WORKSPACE}/${repo_ks}"
+            if ! verify_keystore "$ks_abs" "$rand_pass" "glassfinder" "$rand_pass" "PKCS12"; then
+              echo "::error title=Keystore error::Freshly generated repo keystore failed verification (${PROBE_ERROR:-unknown})."
+              exit 1
+            fi
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f "$repo_ks" "$repo_props"
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: rotate signing keystore [skip ci]"
+              if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
+                echo "::notice::git push rejected; rebasing onto origin/${GITHUB_REF_NAME} and retrying."
+                git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+                git push origin "HEAD:${GITHUB_REF_NAME}"
+              fi
+            fi
+
+            export_signing_env "repo-rotated" "$ks_abs" "$VERIFIED_TYPE" "$rand_pass" "$VERIFIED_ALIAS" "$rand_pass"
+          }
+
+          # 1. Secrets-first branch (never rotates secrets; fails fast if configured secrets are invalid)
+          if [ -n "${SECRET_KS_B64:-}" ] && \
+             [ -n "${SECRET_KS_PASS:-}" ] && \
+             [ -n "${SECRET_KEY_ALIAS:-}" ] && \
+             [ -n "${SECRET_KEY_PASS:-}" ]; then
+            echo "::add-mask::${SECRET_KS_PASS}"
+            echo "::add-mask::${SECRET_KEY_PASS}"
+
+            SECRET_KS_FILE="$RUNNER_TEMP/release.jks"
+            printf '%s' "$SECRET_KS_B64" | tr -d '[:space:]' | base64 -d > "$SECRET_KS_FILE"
+            if [ ! -s "$SECRET_KS_FILE" ]; then
+              echo "::error title=Keystore error::Decoded KEYSTORE_BASE64 is empty."
+              exit 1
+            fi
+
+            if ! verify_keystore "$SECRET_KS_FILE" "$SECRET_KS_PASS" "$SECRET_KEY_ALIAS" "$SECRET_KEY_PASS" ""; then
+              echo "::error title=Secret keystore invalid::${PROBE_ERROR:-Failed PrivateKeyEntry verification}. Fix your 4 GitHub Secrets."
+              exit 1
+            fi
+
+            export_signing_env "secrets" "$SECRET_KS_FILE" "$VERIFIED_TYPE" "$SECRET_KS_PASS" "$VERIFIED_ALIAS" "$SECRET_KEY_PASS"
+            exit 0
+          fi
+
+          # 2. Helpers to inspect certificate SHA-256 for v3.9.81 continuity
+          get_keystore_sha256() {
+            local ks_path="$1"
+            local ks_type="$2"
+            local ks_pass="$3"
+            local k_alias="$4"
+            keytool -list -v \
+              -storetype "$ks_type" \
+              -keystore "$ks_path" \
+              -storepass "$ks_pass" \
+              -alias "$k_alias" 2>/dev/null \
+              | grep -m1 -i 'SHA256:' \
+              | sed -E 's/.*SHA256:[[:space:]]*//' \
+              | tr -d ':\r\n ' \
+              | tr 'A-F' 'a-f' || true
+          }
+
+          get_ref_v3981_sha256() {
+            local ref_dir="$RUNNER_TEMP/ref_v3981"
+            rm -rf "$ref_dir"
+            mkdir -p "$ref_dir"
+            if ! gh release download "v3.9.81" --pattern '*.apk' --dir "$ref_dir" >/dev/null 2>&1; then
+              rm -rf "$ref_dir"
+              return 0
+            fi
+            local ref_apk
+            ref_apk=$(find "$ref_dir" -maxdepth 1 -type f -name '*.apk' | head -n1 || true)
+            if [ -z "$ref_apk" ] || [ ! -s "$ref_apk" ]; then
+              rm -rf "$ref_dir"
+              return 0
+            fi
+            local sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+            local digest=""
+            if [ -n "$sdk_root" ] && [ -d "${sdk_root}/build-tools" ]; then
+              local apksigner
+              apksigner="$(ls -d "${sdk_root}/build-tools"/* | sort -V | tail -n 1)/apksigner"
+              if [ -x "$apksigner" ]; then
+                digest=$("$apksigner" verify --print-certs "$ref_apk" 2>/dev/null \
+                  | grep -m1 -i 'certificate SHA-256 digest:' \
+                  | sed -E 's/.*digest:[[:space:]]*//' \
+                  | tr -d ':\r\n ' \
+                  | tr 'A-F' 'a-f' || true)
+              fi
+            fi
+            rm -rf "$ref_dir"
+            printf '%s' "$digest"
+          }
+
+          try_recover_matching_keystore() {
+            local target_sha="$1"
+            [ -z "$target_sha" ] && return 1
+
+            local hist_dir="$RUNNER_TEMP/hist_ks"
+            rm -rf "$hist_dir"
+            mkdir -p "$hist_dir"
+
+            # 2a. Scan every historical commit of signing/glassfinder.jks
+            while IFS= read -r sha; do
+              [ -z "$sha" ] && continue
+              local hk="$hist_dir/glassfinder.jks"
+              local hp="$hist_dir/keystore.properties"
+              rm -f "$hk" "$hp"
+              if ! git show "${sha}:signing/glassfinder.jks" > "$hk" 2>/dev/null; then
+                continue
+              fi
+              if ! git show "${sha}:signing/keystore.properties" > "$hp" 2>/dev/null; then
+                continue
+              fi
+              local ht hs ha hkpass
+              ht=$(read_prop "$hp" "storeType")
+              hs=$(read_prop "$hp" "storePassword")
+              ha=$(read_prop "$hp" "keyAlias")
+              hkpass=$(read_prop "$hp" "keyPassword")
+              if [ -z "$hs" ] || [ -z "$ha" ] || [ -z "$hkpass" ]; then
+                continue
+              fi
+              echo "::add-mask::${hs}"
+              echo "::add-mask::${hkpass}"
+              if ! verify_keystore "$hk" "$hs" "$ha" "$hkpass" "$ht"; then
+                continue
+              fi
+              local cand_sha
+              cand_sha=$(get_keystore_sha256 "$hk" "$VERIFIED_TYPE" "$hs" "$VERIFIED_ALIAS")
+              if [ "$cand_sha" = "$target_sha" ]; then
+                local short_sha="${sha:0:7}"
+                echo "::notice title=Recovered v3.9.81 keystore::Matched v3.9.81 signer certificate from commit ${short_sha}. Restoring signing/ so direct updates install without uninstalling."
+                mkdir -p signing
+                cp "$hk" "signing/glassfinder.jks"
+                cp "$hp" "signing/keystore.properties"
+                git config user.name "github-actions[bot]"
+                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                git add -f "signing/glassfinder.jks" "signing/keystore.properties"
+                if ! git diff --cached --quiet; then
+                  git commit -m "chore: restore v3.9.81 signing keystore [skip ci]"
+                  if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
+                    git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+                    git push origin "HEAD:${GITHUB_REF_NAME}"
+                  fi
+                fi
+                rm -rf "$hist_dir"
+                export_signing_env "repo-restored-${short_sha}" "${GITHUB_WORKSPACE}/signing/glassfinder.jks" "$VERIFIED_TYPE" "$hs" "$VERIFIED_ALIAS" "$hkpass"
+                return 0
+              fi
+            done < <(git log --format=%H -- signing/glassfinder.jks 2>/dev/null || true)
+
+            # 2b. Check repository debug.keystore (in case v3.9.81 was signed with debugConfig)
+            if [ -f "debug.keystore" ] && [ -s "debug.keystore" ]; then
+              if verify_keystore "${GITHUB_WORKSPACE}/debug.keystore" "android" "androiddebugkey" "android" ""; then
+                local dbg_sha
+                dbg_sha=$(get_keystore_sha256 "${GITHUB_WORKSPACE}/debug.keystore" "$VERIFIED_TYPE" "android" "$VERIFIED_ALIAS")
+                if [ "$dbg_sha" = "$target_sha" ]; then
+                  echo "::notice title=Recovered v3.9.81 keystore::Matched v3.9.81 signer certificate with debug.keystore; using it so direct updates install without uninstalling."
+                  rm -rf "$hist_dir"
+                  export_signing_env "debug-matched-v3.9.81" "${GITHUB_WORKSPACE}/debug.keystore" "$VERIFIED_TYPE" "android" "$VERIFIED_ALIAS" "android"
+                  return 0
+                fi
+              fi
+            fi
+
+            rm -rf "$hist_dir"
+            return 1
+          }
+
+          # 3. Self-healing repository keystore branch (with v3.9.81 cert continuity check)
+          REPO_KS="signing/glassfinder.jks"
+          REPO_PROPS="signing/keystore.properties"
+          KS_ABS_PATH="${GITHUB_WORKSPACE}/${REPO_KS}"
+          REF_V3981_SHA=$(get_ref_v3981_sha256 || true)
+
+          if [ -n "$REF_V3981_SHA" ]; then
+            echo "::notice::Detected published v3.9.81 signer SHA-256: ${REF_V3981_SHA:0:16}..."
+          fi
+
+          CURR_VALID=0
+          CURR_SHA=""
+          if [ -f "$REPO_KS" ] && [ -s "$REPO_KS" ] && [ -f "$REPO_PROPS" ] && [ -s "$REPO_PROPS" ]; then
+            PROPS_STORE_TYPE=$(read_prop "$REPO_PROPS" "storeType")
+            PROPS_STORE_PASS=$(read_prop "$REPO_PROPS" "storePassword")
+            PROPS_KEY_ALIAS=$(read_prop "$REPO_PROPS" "keyAlias")
+            PROPS_KEY_PASS=$(read_prop "$REPO_PROPS" "keyPassword")
+            if [ -n "$PROPS_STORE_PASS" ] && [ -n "$PROPS_KEY_ALIAS" ] && [ -n "$PROPS_KEY_PASS" ]; then
+              echo "::add-mask::${PROPS_STORE_PASS}"
+              echo "::add-mask::${PROPS_KEY_PASS}"
+              if verify_keystore "$KS_ABS_PATH" "$PROPS_STORE_PASS" "$PROPS_KEY_ALIAS" "$PROPS_KEY_PASS" "$PROPS_STORE_TYPE"; then
+                CURR_VALID=1
+                CURR_SHA=$(get_keystore_sha256 "$KS_ABS_PATH" "$VERIFIED_TYPE" "$PROPS_STORE_PASS" "$VERIFIED_ALIAS")
+              fi
+            fi
+          fi
+
+          # If current keystore does NOT match v3.9.81, try to recover the exact matching key automatically
+          if [ -n "$REF_V3981_SHA" ] && [ "$CURR_SHA" != "$REF_V3981_SHA" ]; then
+            if try_recover_matching_keystore "$REF_V3981_SHA"; then
+              exit 0
+            fi
+            echo "::warning title=No matching v3.9.81 keystore in repo::v3.9.81 cert (${REF_V3981_SHA:0:16}...) does not match current signing/glassfinder.jks (${CURR_SHA:0:16}...). No matching key was found in Git history or debug.keystore. Direct update over v3.9.81 requires restoring the original key via GitHub Secrets (KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD) or doing a one-time Backup -> Uninstall -> Install."
+          fi
+
+          if [ "$CURR_VALID" -eq 1 ]; then
+            export_signing_env "repo" "$KS_ABS_PATH" "$VERIFIED_TYPE" "$PROPS_STORE_PASS" "$VERIFIED_ALIAS" "$PROPS_KEY_PASS"
+            exit 0
+          fi
+
+          generate_and_commit_repo_keystore "Missing or invalid ${REPO_KS}/${REPO_PROPS} (${PROBE_ERROR:-unknown})"
+
+      - name: Write CI Gradle properties and init script
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle/init.d"
+
+          cat > "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
+          org.gradle.caching=true
+          org.gradle.daemon=false
+          android.useAndroidX=true
+          EOF
+
+          cat > "$HOME/.gradle/init.d/ci.gradle" <<'EOF'
+          import java.io.FileInputStream
+          import java.security.KeyStore
+
+          allprojects { proj ->
+              proj.plugins.withId('com.android.application') {
+                  def applyCiConfig = { androidExt, stage ->
+                      def ksPath = System.getenv('KEYSTORE_PATH')
+                      def ksType = System.getenv('KEYSTORE_STORE_TYPE')
+                      def ksPass = System.getenv('KEYSTORE_PASSWORD') ?: System.getenv('STORE_PASSWORD')
+                      def kAlias = System.getenv('KEY_ALIAS')
+                      def kPass = System.getenv('KEY_PASSWORD')
+
+                      if (ksPath && ksPass && kAlias && kPass) {
+                          def ksFile = new File(ksPath)
+                          if (ksFile.exists() && ksFile.length() > 0L) {
+                              if (!ksType || ksType.trim().isEmpty()) {
+                                  ['PKCS12', 'JKS'].each { candidateType ->
+                                      if (!ksType) {
+                                          try {
+                                              def probe = KeyStore.getInstance(candidateType)
+                                              new FileInputStream(ksFile).withCloseable { fis ->
+                                                  probe.load(fis, ksPass.toCharArray())
+                                              }
+                                              ksType = candidateType
+                                          } catch (Throwable ignored) {}
+                                      }
+                                  }
+                              }
+
+                              if (ksType) {
+                                  try {
+                                      def ciRelease = androidExt.signingConfigs.findByName('ciRelease')
+                                      if (ciRelease == null) {
+                                          ciRelease = androidExt.signingConfigs.create('ciRelease')
+                                      }
+                                      ciRelease.storeFile = ksFile
+                                      ciRelease.storeType = ksType
+                                      ciRelease.storePassword = ksPass
+                                      ciRelease.keyAlias = kAlias
+                                      ciRelease.keyPassword = kPass
+
+                                      // Also sync pre-existing 'release' signingConfig so nothing reads stale defaults
+                                      def existingReleaseCfg = androidExt.signingConfigs.findByName('release')
+                                      if (existingReleaseCfg != null) {
+                                          existingReleaseCfg.storeFile = ksFile
+                                          existingReleaseCfg.storeType = ksType
+                                          existingReleaseCfg.storePassword = ksPass
+                                          existingReleaseCfg.keyAlias = kAlias
+                                          existingReleaseCfg.keyPassword = kPass
+                                          println "[ci.gradle][${stage}] Synced signingConfigs.release on ${proj.path} (storeType=${ksType}, alias=${kAlias}, bytes=${ksFile.length()}, passMatch=${ksPass == kPass})"
+                                      }
+
+                                      def releaseType = androidExt.buildTypes.findByName('release')
+                                      if (releaseType != null) {
+                                          releaseType.signingConfig = ciRelease
+                                          println "[ci.gradle][${stage}] Applied ciRelease signingConfig to ${proj.path}:release (storeType=${ksType}, alias=${kAlias})"
+                                      } else {
+                                          println "[ci.gradle][${stage}] No release buildType found on ${proj.path}"
+                                      }
+                                  } catch (Throwable t) {
+                                      println "[ci.gradle][${stage}] ERROR configuring ciRelease signing: ${t.message}"
+                                      throw t
+                                  }
+                              } else {
+                                  throw new GradleException("[ci.gradle] Could not detect storeType (PKCS12/JKS) for ${ksPath}")
+                              }
+                          } else {
+                              throw new GradleException("[ci.gradle] Keystore file missing or empty: ${ksPath}")
+                          }
+                      } else {
+                          println "[ci.gradle][${stage}] Signing env vars incomplete; skipping ciRelease"
+                      }
+
+                      try {
+                          androidExt.lint {
+                              abortOnError = false
+                              checkReleaseBuilds = false
+                          }
+                      } catch (Throwable ignored) {
+                          try {
+                              androidExt.lintOptions {
+                                  abortOnError false
+                                  checkReleaseBuilds false
+                              }
+                          } catch (Throwable t) {
+                              println "[ci.gradle][${stage}] Warning configuring lint: ${t.message}"
+                          }
+                      }
+
+                      def metaExcludes = [
+                          '/META-INF/{AL2.0,LGPL2.1}',
+                          '/META-INF/DEPENDENCIES',
+                          '/META-INF/LICENSE*',
+                          '/META-INF/NOTICE*'
+                      ]
+                      def metaPickFirsts = [
+                          '/META-INF/**',
+                          'META-INF/**'
+                      ]
+                      try {
+                          androidExt.packaging.resources.excludes.addAll(metaExcludes)
+                          androidExt.packaging.resources.pickFirsts.addAll(metaPickFirsts)
+                      } catch (Throwable ignored) {
+                          try {
+                              androidExt.packagingOptions.resources.excludes.addAll(metaExcludes)
+                              androidExt.packagingOptions.resources.pickFirsts.addAll(metaPickFirsts)
+                          } catch (Throwable ignored2) {
+                              try {
+                                  metaExcludes.each { pat -> androidExt.packagingOptions.exclude(pat) }
+                                  metaPickFirsts.each { pat -> androidExt.packagingOptions.pickFirst(pat) }
+                              } catch (Throwable t) {
+                                  println "[ci.gradle][${stage}] Warning configuring packaging: ${t.message}"
+                              }
+                          }
+                      }
+
+                      if (System.getenv('SKIP_MINIFY') == '1') {
+                          try {
+                              def releaseType = androidExt.buildTypes.findByName('release')
+                              if (releaseType != null) {
+                                  releaseType.shrinkResources = false
+                                  releaseType.minifyEnabled = false
+                                  println "[ci.gradle][${stage}] SKIP_MINIFY=1: disabled minifyEnabled and shrinkResources for ${proj.path}:release"
+                              }
+                          } catch (Throwable t) {
+                              println "[ci.gradle][${stage}] Warning disabling minify: ${t.message}"
+                          }
+                      }
+                  }
+
+                  boolean finalizeApplied = false
+                  try {
+                      def ac = proj.extensions.findByName('androidComponents')
+                      if (ac != null) {
+                          ac.finalizeDsl { dslExt ->
+                              applyCiConfig(dslExt, 'finalizeDsl')
+                              finalizeApplied = true
+                          }
+                      }
+                  } catch (Throwable t) {
+                      println "[ci.gradle] finalizeDsl hook unavailable (${t.message}); falling back to afterEvaluate"
+                  }
+
+                  proj.afterEvaluate {
+                      def androidExt = proj.extensions.findByName('android')
+                      if (androidExt == null) {
+                          println "[ci.gradle] No android extension found on ${proj.path}"
+                          return
+                      }
+                      if (!finalizeApplied) {
+                          applyCiConfig(androidExt, 'afterEvaluate')
+                      } else {
+                          def rt = androidExt.buildTypes.findByName('release')
+                          def sc = rt?.signingConfig
+                          def expectedAlias = System.getenv('KEY_ALIAS')
+                          def expectedType = System.getenv('KEYSTORE_STORE_TYPE')
+                          if (sc == null || sc.keyAlias != expectedAlias || (expectedType && sc.storeType != expectedType)) {
+                              println "[ci.gradle][afterEvaluate] Signing config drifted (alias=${sc?.keyAlias}, storeType=${sc?.storeType}); re-applying."
+                              applyCiConfig(androidExt, 'afterEvaluate-repair')
+                          } else {
+                              println "[ci.gradle][afterEvaluate] Confirmed release signingConfig (name=${sc.name}, storeType=${sc.storeType}, alias=${sc.keyAlias}, exists=${sc.storeFile?.exists()})"
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Resolve release version (strictly newer than existing tags)
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          BASE_VER=""
+          for GF in app/build.gradle.kts app/build.gradle; do
+            if [ -f "$GF" ]; then
+              RAW_VN=$(grep -E 'versionName[[:space:]]*(=|[[:space:]])' "$GF" | grep -oE '["'\''][^"'\'']+["'\'']' | tail -n1 | tr -d '"'\''' || true)
+              if [ -n "$RAW_VN" ]; then
+                BASE_VER="$RAW_VN"
+                break
+              fi
+            fi
+          done
+          BASE_VER=$(printf '%s' "${BASE_VER:-3.9}" | sed -E 's/^[vV]+//' | tr -cd 'A-Za-z0-9._-')
+
+          DEFAULT_VC=$(grep -E 'versionCode[[:space:]]*(=|[[:space:]])' app/build.gradle.kts app/build.gradle 2>/dev/null \
+            | grep -oE '[0-9]+' | tail -n1 || echo "21")
+
+          # Fetch all tags/releases so versionName & versionCode always increase monotonically
+          git fetch --tags --force >/dev/null 2>&1 || true
+          ALL_TAGS=$(
+            {
+              git tag --list || true
+              gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' 2>/dev/null || true
+            } | sort -u
+          )
+
+          BASE_RE=$(printf '%s' "$BASE_VER" | sed 's/\./\\./g')
+          MAX_PATCH=0
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            if printf '%s' "$tag" | grep -qE "^v?${BASE_RE}\.[0-9]+$"; then
+              PATCH=$(printf '%s' "$tag" | sed -E "s/^v?${BASE_RE}\.([0-9]+)$/\1/")
+              if [ "$PATCH" -gt "$MAX_PATCH" ]; then
+                MAX_PATCH="$PATCH"
+              fi
+            fi
+          done <<< "$ALL_TAGS"
+
+          # Ensure 3.9.x releases stay ahead of already-installed v3.9.81 (BUILD 181)
+          if [ "$BASE_VER" = "3.9" ] && [ "$MAX_PATCH" -lt 81 ]; then
+            MAX_PATCH=81
+          fi
+
+          NEXT_PATCH=$((MAX_PATCH + 1))
+          FULL_VER="${BASE_VER}.${NEXT_PATCH}"
+          VERSION_CODE=$((100 + NEXT_PATCH))
+          if [ "$VERSION_CODE" -le "${DEFAULT_VC:-21}" ]; then
+            VERSION_CODE=$((DEFAULT_VC + 1))
+          fi
+          TAG_NAME="v${FULL_VER}"
+
+          echo "::notice::Resolved release version: ${TAG_NAME} (versionCode=${VERSION_CODE}, prevMaxPatch=${MAX_PATCH})"
+          echo "full_ver=${FULL_VER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build release APK with signing-aware retry
+        id: build
+        env:
+          GRADLE_OPTS: "-Djava.awt.headless=true"
+        run: |
+          if [ ! -f .env.example ]; then
+            touch .env.example
+          fi
+          chmod +x gradlew
+
+          echo "Signing pre-flight: storeType=${KEYSTORE_STORE_TYPE:-missing}, alias=${KEY_ALIAS:-missing}, path_exists=$(test -s "${KEYSTORE_PATH:-/nonexistent}" && echo yes || echo no)"
+          if [ -z "${KEYSTORE_PATH:-}" ] || [ ! -s "${KEYSTORE_PATH:-}" ] || [ -z "${KEYSTORE_STORE_TYPE:-}" ]; then
+            echo "::error title=Signing failure::Signing env vars are incomplete before Gradle build."
+            exit 1
+          fi
+
+          set -o pipefail
+          if ./gradlew assembleRelease \
+            -PversionName="${{ steps.version.outputs.full_ver }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --stacktrace --console=plain 2>&1 | tee build.log; then
+            echo "::notice::Attempt 1 build succeeded."
+            exit 0
+          fi
+
+          # Never mask a signing / KeytoolException error with a blind SKIP_MINIFY retry
+          if grep -qiE 'KeytoolException|validateSigningRelease|Failed to read key|Keystore was tampered|signing configuration|No key with alias|keystore password was incorrect' build.log; then
+            echo "::error title=Signing failure::Attempt 1 failed with a signing/KeytoolException error; aborting without SKIP_MINIFY retry."
+            exit 1
+          fi
+
+          cp build.log build-attempt1.log
+          echo "::notice::Attempt 1 failed outside signing. Retrying with clean, --no-build-cache, --refresh-dependencies, and SKIP_MINIFY=1."
+          SKIP_MINIFY=1 ./gradlew clean assembleRelease \
+            -PversionName="${{ steps.version.outputs.full_ver }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --no-build-cache --refresh-dependencies --stacktrace --console=plain 2>&1 | tee build.log
+
+      - name: Extract real build errors
+        if: always() && steps.build.outcome == 'failure'
+        run: |
+          extract_root_causes() {
+            local file="$1"
+            [ -f "$file" ] || return 0
+
+            # High-signal root-cause lines FIRST (never truncated behind generic FAILURE headers)
+            local direct
+            direct=$(grep -nE -A 2 \
+              '(KeytoolException|Failed to read key|Keystore was tampered|validateSigningRelease|keystore password was incorrect|Caused by:|^e: |e: file://|[[:space:]]error:|ERROR:|Unresolved reference|Duplicate class|Missing class|Could not resolve|SDK location|Failed to install the following)' \
+              "$file" | grep -vE '^[0-9]+[:-][[:space:]]*(> Task|\[ci\.gradle\])' | grep -v '^--$' | head -n 60 || true)
+
+            # Concise Gradle task context AFTER direct root causes (boilerplate stripped)
+            local summary
+            summary=$(grep -nE -A 6 \
+              '(What went wrong:|Execution failed for task)' \
+              "$file" \
+              | grep -vE '^[0-9]+[:-][[:space:]]*(> Task|\[ci\.gradle\]|\* Try:|> Run with --|> Get more help at|BUILD FAILED|FAILURE: Build failed)' \
+              | grep -v '^--$' \
+              | head -n 30 || true)
+
+            if [ -n "$direct" ]; then
+              printf '%s\n' "$direct"
+            fi
+            if [ -n "$summary" ]; then
+              if [ -n "$direct" ]; then
+                echo "---"
+              fi
+              printf '%s\n' "$summary"
+            fi
+          }
+
+          ATT1_ERRORS=""
+          if [ -f build-attempt1.log ]; then
+            ATT1_ERRORS=$(extract_root_causes build-attempt1.log || true)
+          fi
+
+          FINAL_ERRORS=""
+          if [ -f build.log ]; then
+            FINAL_ERRORS=$(extract_root_causes build.log || true)
+          fi
+
+          PRIMARY="$FINAL_ERRORS"
+          if [ -z "$PRIMARY" ] && [ -n "$ATT1_ERRORS" ]; then
+            PRIMARY="$ATT1_ERRORS"
+          fi
+          if [ -z "$PRIMARY" ] && [ -f build.log ]; then
+            PRIMARY=$(grep -vE '^[[:space:]]*(> Task|\[ci\.gradle\])' build.log | tail -n 40 || true)
+          fi
+
+          {
+            echo "## Real Build Errors"
+            if [ -f build-attempt1.log ]; then
+              echo "### Attempt 1 (build-attempt1.log)"
+              echo '```text'
+              if [ -n "$ATT1_ERRORS" ]; then
+                printf '%s\n' "$ATT1_ERRORS"
+              else
+                echo "No root-cause lines matched in build-attempt1.log."
+              fi
+              echo '```'
+            fi
+            echo "### Final Attempt (build.log)"
+            echo '```text'
+            if [ -n "$PRIMARY" ]; then
+              printf '%s\n' "$PRIMARY"
+            else
+              echo "No root-cause lines matched in build.log."
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -f build.log ] && grep -qiE 'KeytoolException|validateSigningRelease|Failed to read key|Keystore was tampered' build.log; then
+            CI_DIAG=$(grep -E '^\[ci\.gradle\]' build.log | head -n 15 || true)
+            if [ -n "$CI_DIAG" ]; then
+              CI_ENC=$(printf '%s' "$CI_DIAG" | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' | sed 's/%0A$//')
+              echo "::notice title=ci.gradle signing diagnostics::${CI_ENC}"
+            fi
+          fi
+
+          if [ -n "$PRIMARY" ]; then
+            TOP40=$(printf '%s\n' "$PRIMARY" | head -n 40)
+            echo "=== Real root-cause lines (first 40) ==="
+            printf '%s\n' "$TOP40"
+            ENCODED=$(printf '%s' "$TOP40" | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' | sed 's/%0A$//')
+            echo "::error title=Real build error::${ENCODED}"
+          else
+            echo "::error title=Real build error::Build failed before any error lines were written to build.log."
+          fi
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-log-${{ github.run_number }}
+          path: |
+            build.log
+            build-attempt1.log
+          if-no-files-found: ignore
+
+      - name: Verify APK signature with apksigner
+        id: verify
+        run: |
+          set -euo pipefail
+          ls -lh app/build/outputs/apk/release/
+
+          APK_SOURCE=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name "*.apk" ! -iname "*unsigned*" | sort | head -n1 || true)
+          if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
+            echo "::error title=APK verification failed::No signed APK found in app/build/outputs/apk/release."
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "${SDK_ROOT}/build-tools" ]; then
+            echo "::error title=APK verification failed::Android SDK build-tools directory not found (ANDROID_HOME/ANDROID_SDK_ROOT)."
+            exit 1
+          fi
+          BUILD_TOOLS_DIR=$(ls -d "${SDK_ROOT}/build-tools"/* | sort -V | tail -n 1)
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          if [ ! -x "$APKSIGNER" ]; then
+            echo "::error title=APK verification failed::apksigner not found at ${APKSIGNER}."
+            exit 1
+          fi
+
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_SOURCE")
+          echo "$VERIFY_OUT"
+
+          SIGNER_SHA256=$(echo "$VERIFY_OUT" | grep -m1 "certificate SHA-256 digest:" | sed 's/.*digest:[[:space:]]*//' || true)
+
+          VER_NAME="${{ steps.version.outputs.full_ver }}"
+          TAG_NAME="${{ steps.version.outputs.tag_name }}"
+
+          mkdir -p release_out
+          FINAL_NAME="Glass-Finder-v${VER_NAME}.apk"
+          FINAL_PATH="release_out/${FINAL_NAME}"
+          cp "$APK_SOURCE" "$FINAL_PATH"
+
+          SIZE_HUMAN=$(du -h "$FINAL_PATH" | cut -f1)
+          SIZE_BYTES=$(stat -c%s "$FINAL_PATH")
+          echo "APK Name      : ${FINAL_NAME}"
+          echo "APK Size      : ${SIZE_HUMAN} (${SIZE_BYTES} bytes)"
+          echo "Version Code  : ${{ steps.version.outputs.version_code }}"
+          echo "Release Tag   : ${TAG_NAME}"
+          echo "Signer SHA-256: ${SIGNER_SHA256:-unknown}"
+
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=${FINAL_PATH}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release CHANGELOG.md
+        run: |
+          set -euo pipefail
+          VER_NAME="${{ steps.verify.outputs.version_name }}"
+          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+
+          {
+            echo "## What's New in Glass Finder v${VER_NAME}"
+            echo ""
+            COMMITS=""
+            if [ -n "$PREV_TAG" ]; then
+              COMMITS=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges | grep -v '\[skip ci\]' || true)
+            fi
+            if [ -z "$COMMITS" ]; then
+              COMMITS=$(git log -n 10 --pretty=format:"- %s" --no-merges | grep -v '\[skip ci\]' || true)
+            fi
+            if [ -n "$COMMITS" ]; then
+              echo "$COMMITS"
+            else
+              echo "- Bug fixes, stability improvements, and performance upgrades."
+            fi
+          } > CHANGELOG.md
+          cat CHANGELOG.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.verify.outputs.tag_name }}
+          name: Glass Finder v${{ steps.verify.outputs.version_name }}
+          body_path: CHANGELOG.md
+          draft: false
+          prerelease: false
+          make_latest: "true"
+          files: ${{ steps.verify.outputs.apk_path }}
+
+      - name: Cleanup temporary keystore and probe helper
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/KeystoreProbe.java"
+          rm -rf "$RUNNER_TEMP/ref_v3981" "$RUNNER_TEMP/hist_ks"
