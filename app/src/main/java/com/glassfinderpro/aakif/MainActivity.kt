@@ -1827,7 +1827,7 @@ fun AppLockScreen(
 }
 
 /**
- * Brief branded splash entrance displaying the MobiTab phone+tablet+search logo,
+ * Brief branded splash entrance displaying the MobiTab navigation arrow logo,
  * full app name, developer credit, and a smooth loading progress indicator.
  */
 @Composable
@@ -1878,7 +1878,7 @@ private fun MobiTabSplashOverlay(
                 modifier = Modifier
                     .size(92.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFF0D2558))
+                    .background(Color(0xFF0C2359))
                     .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(24.dp)),
                 contentAlignment = Alignment.Center
             ) {

@@ -1,71 +1,61 @@
-<div align="center">
-
-# MobiTab Finder by Aakif
-
-**Fast tempered glass compatibility finder and smart utility suite for Android.**
-
-<p>
-  <a href="https://github.com/princemdaakif/GLASS-FINDER-PRO/releases/latest">
-    <img src="https://img.shields.io/github/v/release/princemdaakif/GLASS-FINDER-PRO?style=for-the-badge&label=Latest%20Release&color=FF5A36" alt="Latest Release" />
-  </a>
-  <a href="https://github.com/princemdaakif/GLASS-FINDER-PRO/releases">
-    <img src="https://img.shields.io/github/downloads/princemdaakif/GLASS-FINDER-PRO/total?style=for-the-badge&label=Total%20Downloads&color=0EA5E9" alt="Total Downloads" />
-  </a>
-  <img src="https://img.shields.io/badge/Platform-Android%207.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Platform Android 7.0+" />
+<p align="center">
+  <img src="docs/icon.png" width="128" height="128" alt="MobiTab Finder by Aakif icon" />
 </p>
 
-<p>
-  <a href="https://github.com/princemdaakif/GLASS-FINDER-PRO/releases/latest">
-    <img src="https://img.shields.io/badge/Download%20Latest%20APK-Get%20It%20Now-111827?style=for-the-badge&logo=android&logoColor=3DDC84" alt="Download Latest APK" />
-  </a>
+<h1 align="center">MobiTab Finder by Aakif</h1>
+
+<p align="center">
+  Find tempered glass, accessories, and parts for mobiles and tablets quickly and accurately.
 </p>
 
-</div>
+<p align="center">
+  <strong>Version v1.0.1</strong> • Android 7.0+ • Developed by Mohammed Aakif
+</p>
 
 ---
 
-## About MobiTab Finder by Aakif
+## Features
 
-**MobiTab Finder by Aakif** helps mobile shop staff quickly find tempered glass, accessories, and parts for mobiles and tablets. Instead of guessing or sorting through boxes manually, simply search by model name, scan an IMEI barcode, speak the model name, or snap a quick photo to get accurate compatibility results in seconds.
+- **Tempered Glass Compatibility Search** — Dual-catalog search across `Meibo` and `NE-Minute` catalogs cached locally with Room for fast offline lookup, exact model matching, and compatible group merging.
+- **Dedicated Accessories & Parts Tabs** — Switch smoothly between **Screen Glass**, **Spare Parts** (including display combos), and **Covers** (back covers and flip covers) with quick cross-tab jumps.
+- **Voice Search** — Hands-free English and Hinglish speech recognition for fast counter lookup.
+- **Camera Lens & IMEI Lookup** — Capture photos directly with the camera for visual lookup, or scan/enter an IMEI with Luhn validation and Phonecheck device make/model resolution.
+- **Phone Updates Feed** — Browse **Latest Launches**, **Best Deals**, and **Phones by Price** brackets with detailed views and shareable summaries.
+- **Search History & Pinned Items** — Automatically saves recent searches and pinned items locally in Room DB so frequently needed models stay one tap away.
+- **Quick Share & Copy** — Copy or share clean, shop-ready compatible model lists to WhatsApp and other apps.
+- **Built-in Photo Studio Tools** — Passport Photo Studio (print sheets and PDF export), background cutout and blur, magic object eraser, photo extender, 2×/4× image upscaler, and a unified photo editor powered by optional on-device downloadable models.
+- **Personalization & Privacy** — Light, Dark, and System themes, accent color options, compact layout mode, 4-digit PIN App Lock, and settings export/import backup.
+- **In-App Updates** — Checks for newer builds by `versionCode`, downloads APKs in the background with progress notifications, and verifies package/signature integrity before installation.
+- **Adaptive Icon & Themed Icon Support** — Clean vector adaptive icon with a monochrome layer for Android 13+ themed icons.
 
----
+## Requirements
 
-## Key Features
+- **Operating System:** Android 7.0 (Nougat, API 24) or higher
+- **Storage:** Recommended free space for local catalog cache and optional on-device photo studio models
+- **Optional Permissions:**
+  - **Camera** — for Camera Lens lookup and IMEI barcode scanning
+  - **Microphone** — for Voice Search
+  - **Notifications** — for update progress alerts
+  - **Install Unknown Apps** — for installing updates via the built-in APK updater
 
-### Search & Compatibility
-- **Dual-Database Compatibility Search:** Instantly check compatible tempered glass models across two synced catalogs (**Meibo** & **NE-Minute**) with category filters and recent search history.
-- **Smart Auto-Match & Twin-Model Finder:** Automatically cleans extra text like `"5G"` or `"India"` (for example, searching `"vivo t2 pro 5g"` automatically finds `"vivo t2 pro"`) and suggests matching twin or rebranded phone models.
-- **Smart Search Inputs:** Find models faster using the live camera **IMEI Scanner**, **Google Lens** photo lookup, or **Voice Search** with Indian-English pronunciation support.
+## Installation
 
-### Sharing & Offline Photo Tools
-- **One-Tap Copy & WhatsApp Share:** Copy or share single results or full compatibility lists directly to WhatsApp or any messaging app with clean, ready-to-send formatting.
-- **Built-In Offline AI Photo Tools:** Enhance product and shop photos right on your phone without internet (after a one-time in-app download) — includes **AI Photo Extender**, **Background Blur & Cutout**, and **2x / 4x Image Upscaler**.
+1. Open the **GitHub Releases** page for this project on your Android device.
+2. Download the latest **`v1.0.1` APK** file.
+3. Tap the downloaded APK from your notifications or file manager.
+4. If prompted by Android, enable **Install unknown apps** for your browser or file manager.
+5. Tap **Install** and open **MobiTab Finder by Aakif**.
 
-### Customization & Updates
-- **Personalized Look & Privacy:** Choose Light, Dark, or System themes, 10 accent colors, custom font sizes, Compact Mode, a 4-digit PIN App Lock, and easy Settings Backup & Restore.
-- **Automatic In-App Updates:** Built-in update checker notifies you when a new version is available, displays the full *What's New* changelog, and installs updates directly inside the app.
+## Version
 
----
+- **Current Release:** `v1.0.1`
+- **What's New in v1.0.1:**
+  - Replaced the app icon with a new vector navigation-arrow logo on a deep blue gradient, complete with bold `AAKIF` lettering inside the adaptive safe zone.
+  - Added an Android 13+ monochrome themed icon layer and refreshed the splash screen icon styling.
+  - Exported the new `512×512` icon asset to `docs/icon.png`.
+  - Updated `README.md` with accurate feature documentation, requirements, installation steps, and developer credit.
 
-## How to Download & Install
+## Developer
 
-1. **Tap Download:** Tap the **Download Latest APK** button above (or open the **[Releases](https://github.com/princemdaakif/GLASS-FINDER-PRO/releases/latest)** section on this page).
-2. **Save the APK:** Download the latest `.apk` file listed under **Assets**.
-3. **Install on Android:** Tap the downloaded `.apk` file on your phone. If prompted, allow **Install from unknown sources** in your phone settings and tap **Install**.
-4. **Stay Up to Date:** Open **MobiTab Finder by Aakif** — future updates can be downloaded directly from inside the app via **Settings → About → Check for updates**.
-
----
-
-## Device Requirements
-
-- **Operating System:** Android 7.0 or higher
-- **Connectivity:** Internet connection for live catalog lookups (offline caching included for recent searches)
-- **Storage:** Optional free space only if you choose to download the offline AI photo tools
-
----
-
-## Developer & Support
-
-Developed by **Mohammed Aakif** ([@princemdaakif](https://github.com/princemdaakif)).
-
-Need help, have a suggestion, or spotted a missing model? Reach out anytime through the app's **Help & Support** section or open a ticket on **[GitHub Issues](https://github.com/princemdaakif/GLASS-FINDER-PRO/issues)**.
+**Developed by Mohammed Aakif**  
+Instagram: [@princemdaakif](https://instagram.com/princemdaakif)

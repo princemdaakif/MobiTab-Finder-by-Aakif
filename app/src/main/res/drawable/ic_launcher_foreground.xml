@@ -5,66 +5,66 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Subtle drop shadow behind navigation arrow -->
+    <!-- Subtle depth shadow beneath navigation arrow -->
     <path
-        android:fillAlpha="0.22"
+        android:fillAlpha="0.26"
         android:fillColor="#FF020817"
-        android:pathData="M69,30.5 L38,44.5 L51.5,48.8 L56,62.5 Z" />
+        android:pathData="M68.5,30.2 L37.5,45.2 L51.2,49.5 L55.5,63.2 Z" />
 
-    <!-- Sleek Navigation Arrow (left/top bright white facet) -->
+    <!-- Sleek white navigation arrow (bright upper-left facet) -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M69,28 L38,42 L51.6,46.6 Z" />
+        android:pathData="M68.5,27.5 L37.5,42.5 L51.2,46.8 Z" />
 
-    <!-- Sleek Navigation Arrow (right/lower cool ice-white facet) -->
+    <!-- Sleek white navigation arrow (cool ice-blue lower-right facet) -->
     <path
-        android:fillColor="#FFD8E8FF"
-        android:pathData="M69,28 L51.6,46.6 L56,60 Z" />
+        android:fillColor="#FFCFE4FF"
+        android:pathData="M68.5,27.5 L51.2,46.8 L55.5,60.5 Z" />
 
-    <!-- Crisp sky-blue accent line separating icon and wordmark -->
+    <!-- Crisp sky-blue accent bar -->
     <path
         android:fillColor="#FF38BDF8"
-        android:pathData="M45.5,64.8 L62.5,64.8 A1.1,1.1 0,0 1,62.5 67.0 L45.5,67.0 A1.1,1.1 0,0 1,45.5 64.8 Z" />
+        android:pathData="M45.0,64.4 L63.0,64.4 A1.2,1.2 0,0 1,63.0 66.8 L45.0,66.8 A1.2,1.2 0,0 1,45.0 64.4 Z" />
 
-    <!-- Crisp geometric "AAKIF" wordmark strictly inside 66dp circular safe zone -->
+    <!-- Small bold geometric "AAKIF" wordmark strictly inside 66dp circular safe zone -->
     <!-- A -->
     <path
         android:fillColor="@android:color/transparent"
-        android:pathData="M37.8,77.6 L40.6,70.6 L43.4,77.6 M38.9,75.2 L42.3,75.2"
+        android:pathData="M38.15,77.6 L41.05,70.2 L43.95,77.6 M39.25,75.1 L42.85,75.1"
         android:strokeColor="#FFFFFFFF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.55" />
+        android:strokeWidth="1.95" />
     <!-- A -->
     <path
         android:fillColor="@android:color/transparent"
-        android:pathData="M45.5,77.6 L48.3,70.6 L51.1,77.6 M46.6,75.2 L50.0,75.2"
+        android:pathData="M46.05,77.6 L48.95,70.2 L51.85,77.6 M47.15,75.1 L50.75,75.1"
         android:strokeColor="#FFFFFFFF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.55" />
+        android:strokeWidth="1.95" />
     <!-- K -->
     <path
         android:fillColor="@android:color/transparent"
-        android:pathData="M53.5,70.6 L53.5,77.6 M57.9,70.6 L53.6,74.5 M55.0,73.3 L58.1,77.6"
+        android:pathData="M54.35,70.2 L54.35,77.6 M58.85,70.2 L54.45,74.2 M55.75,73.1 L59.05,77.6"
         android:strokeColor="#FFFFFFFF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.55" />
+        android:strokeWidth="1.95" />
     <!-- I -->
     <path
         android:fillColor="@android:color/transparent"
-        android:pathData="M61.0,70.6 L61.0,77.6"
+        android:pathData="M61.85,70.2 L61.85,77.6"
         android:strokeColor="#FFFFFFFF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.55" />
+        android:strokeWidth="1.95" />
     <!-- F -->
     <path
         android:fillColor="@android:color/transparent"
-        android:pathData="M64.2,77.6 L64.2,70.6 L68.8,70.6 M64.2,74.1 L67.8,74.1"
+        android:pathData="M65.15,77.6 L65.15,70.2 L69.85,70.2 M65.15,73.9 L68.85,73.9"
         android:strokeColor="#FFFFFFFF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.55" />
+        android:strokeWidth="1.95" />
 </vector>
